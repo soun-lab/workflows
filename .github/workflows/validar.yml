@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Workflows (actionlint + shellcheck nos run)
         run: docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.7 -color
@@ -33,3 +33,8 @@ jobs:
             exit 1
           fi
           echo "Nada encontrado."
+
+  # Autoteste: este repositório roda o base-ci como se fosse um repositório genérico.
+  base-ci:
+    name: autoteste base-ci
+    uses: ./.github/workflows/base-ci.yml

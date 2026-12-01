@@ -1,0 +1,75 @@
+name: app-auto-pr-release-develop
+
+# App: mantém aberto o PR release_V* → develop, que é o "botão de publicar": o
+# merge dele dispara o app-deploy-dev (build EAS demorada). A cada feature
+# mesclada na release, o PR ganha os commits novos e a lista é atualizada.
+#
+# Quem chama: on: push: branches: ['release_V*']
+
+on:
+  workflow_call:
+    secrets:
+      GH_PAT:
+        description: PAT classic com escopos repo e workflow.
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  release-pr:
+    name: PR release → develop
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: release-pr-${{ github.ref_name }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Garantir o PR para o develop
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          RELEASE_BRANCH: ${{ github.ref_name }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Secret GH_PAT não está configurado em $GITHUB_REPOSITORY."
+            exit 1
+          fi
+
+          AHEAD=$(git rev-list --count origin/develop..HEAD)
+          if [ "$AHEAD" -eq 0 ]; then
+            echo "$RELEASE_BRANCH não tem commits além do develop; nada a fazer."
+            exit 0
+          fi
+
+          # Features incluídas: os merges de PR que estão na release e não no develop.
+          INCLUDED=$(git log origin/develop..HEAD --merges --pretty='- %s' | sed -n 's/^- Merge pull request \(#[0-9]*\) from [^/]*\/\(.*\)$/- \1 `\2`/p')
+          [ -z "$INCLUDED" ] && INCLUDED=$(git log origin/develop..HEAD --no-merges --pretty='- %s' | head -30)
+
+          BODY=$(cat <<EOF
+          ⚠️ **O merge deste PR publica em DEV**: build EAS + Firebase App Distribution.
+          Faça o merge no dia de publicar; até lá, as features continuam entrando em \`$RELEASE_BRANCH\`.
+
+          ### Incluído nesta release
+          $INCLUDED
+          EOF
+          )
+
+          EXISTING=$(gh api \
+            "repos/$GITHUB_REPOSITORY/pulls?state=open&base=develop&head=$GITHUB_REPOSITORY_OWNER:$RELEASE_BRANCH" \
+            --jq '.[0].number // empty')
+
+          if [ -n "$EXISTING" ]; then
+            gh pr edit "$EXISTING" --repo "$GITHUB_REPOSITORY" --body "$BODY"
+            echo "PR #$EXISTING atualizado ($AHEAD commits além do develop)."
+          else
+            gh pr create \
+              --repo "$GITHUB_REPOSITORY" \
+              --base develop \
+              --head "$RELEASE_BRANCH" \
+              --title "[RELEASE] $RELEASE_BRANCH → develop (publica em DEV)" \
+              --body "$BODY"
+          fi

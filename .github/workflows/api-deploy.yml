@@ -1,0 +1,196 @@
+name: api-deploy
+
+# API .NET no Cloud Run: develop → DEV, release → HOM, main → PROD.
+# Cada ambiente pode ter o próprio projeto GCP/Firebase.
+#
+# Configuração no repositório que chama (Settings → Secrets and variables → Actions):
+#   vars.GCP_PROJECT_DEV / _HOM / _PROD   projeto de cada ambiente
+#   vars.GCP_PROJECT                      projeto único (usado quando falta o do ambiente)
+#   secrets.GCP_SA_KEY_DEV / _HOM / _PROD JSON da service account de deploy (ou GCP_SA_KEY)
+#   secrets.FIREBASE_API_KEY_DEV / ...    chave web do Firebase (ou FIREBASE_API_KEY)
+# Sem projeto configurado para o ambiente, o deploy é pulado (os testes rodam).
+#
+# No Secret Manager de cada projeto: a service account do Firebase (firebase-sa-secret)
+# e a env key X-Env-Key de DEV e HOM. PROD não tem env key.
+#
+# Quem chama:
+#   on: push: branches: [develop, release, main]
+#   concurrency: { group: deploy-${{ github.ref_name }}, cancel-in-progress: false }
+#   jobs:
+#     testes: { uses: soun-lab/workflows/.github/workflows/api-ci.yml@v1, with: {...} }
+#     deploy:
+#       needs: testes
+#       uses: soun-lab/workflows/.github/workflows/api-deploy.yml@v1
+#       with: { image-name: minha-api, service-name: minha-api }
+#       secrets: inherit       # os nomes dos secrets dependem do ambiente
+
+on:
+  workflow_call:
+    inputs:
+      service-name:
+        description: Serviço do Cloud Run em DEV. HOM usa <nome>-homolog e PROD <nome>-prod.
+        type: string
+        required: true
+      image-name:
+        description: Nome da imagem no Artifact Registry.
+        type: string
+        required: true
+      artifact-repo:
+        description: Repositório do Artifact Registry. Vazio usa o image-name.
+        type: string
+        default: ""
+      region:
+        type: string
+        default: southamerica-east1
+      env-key-secret-dev:
+        description: Nome do secret (Secret Manager) com a X-Env-Key de DEV.
+        type: string
+        default: env-key-dev
+      env-key-secret-hom:
+        type: string
+        default: env-key-hom
+      firebase-sa-secret:
+        description: Nome do secret (Secret Manager) com o JSON da service account do Firebase.
+        type: string
+        default: firebase-sa-key
+      health-path:
+        type: string
+        default: /health
+      deploy-firestore:
+        description: Publica regras e índices do Firestore (firebase.json na raiz).
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  resolver:
+    name: Resolver o ambiente
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      amb: ${{ steps.r.outputs.amb }}
+      project: ${{ steps.r.outputs.project }}
+      own-project: ${{ steps.r.outputs.own_project }}
+      service: ${{ steps.r.outputs.service }}
+      aspnet-env: ${{ steps.r.outputs.aspnet_env }}
+      env-key-secret: ${{ steps.r.outputs.env_key_secret }}
+    steps:
+      - id: r
+        env:
+          BRANCH: ${{ github.ref_name }}
+          SERVICE_BASE: ${{ inputs.service-name }}
+          KEY_DEV: ${{ inputs.env-key-secret-dev }}
+          KEY_HOM: ${{ inputs.env-key-secret-hom }}
+          P_DEV: ${{ vars.GCP_PROJECT_DEV }}
+          P_HOM: ${{ vars.GCP_PROJECT_HOM }}
+          P_PROD: ${{ vars.GCP_PROJECT_PROD }}
+          P_ANY: ${{ vars.GCP_PROJECT }}
+        run: |
+          case "$BRANCH" in
+            develop) AMB=DEV;  SERVICE="$SERVICE_BASE";         ASPNET=Development; KEY="$KEY_DEV"; OWN="$P_DEV"  ;;
+            release) AMB=HOM;  SERVICE="$SERVICE_BASE-homolog"; ASPNET=Staging;     KEY="$KEY_HOM"; OWN="$P_HOM"  ;;
+            main)    AMB=PROD; SERVICE="$SERVICE_BASE-prod";    ASPNET=Production;  KEY="";         OWN="$P_PROD" ;;
+            *) echo "::error::api-deploy só roda em develop, release ou main (veio $BRANCH)."; exit 1 ;;
+          esac
+          PROJECT="${OWN:-$P_ANY}"
+          {
+            echo "amb=$AMB"
+            echo "project=$PROJECT"
+            echo "own_project=$([ -n "$OWN" ] && echo true || echo false)"
+            echo "service=$SERVICE"
+            echo "aspnet_env=$ASPNET"
+            echo "env_key_secret=$KEY"
+          } >> "$GITHUB_OUTPUT"
+          if [ -z "$PROJECT" ]; then
+            echo "::notice::Sem GCP_PROJECT_$AMB nem GCP_PROJECT no repositório: deploy de $AMB pulado."
+          else
+            echo "$AMB → serviço $SERVICE no projeto configurado."
+          fi
+
+  deploy:
+    name: Cloud Run (${{ needs.resolver.outputs.amb }})
+    needs: resolver
+    if: needs.resolver.outputs.project != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GCP_PROJECT: ${{ needs.resolver.outputs.project }}
+      REGION: ${{ inputs.region }}
+      IMAGE: ${{ inputs.region }}-docker.pkg.dev/${{ needs.resolver.outputs.project }}/${{ inputs.artifact-repo || inputs.image-name }}/${{ inputs.image-name }}:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: google-github-actions/auth@v3
+        with:
+          credentials_json: ${{ secrets[format('GCP_SA_KEY_{0}', needs.resolver.outputs.amb)] || secrets.GCP_SA_KEY }}
+
+      - uses: google-github-actions/setup-gcloud@v3
+
+      - name: Docker no Artifact Registry
+        run: gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+
+      - name: Build e push da imagem
+        run: |
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+
+      - name: Deploy no Cloud Run
+        env:
+          SERVICE: ${{ needs.resolver.outputs.service }}
+          ASPNET_ENV: ${{ needs.resolver.outputs.aspnet-env }}
+          ENV_KEY_SECRET: ${{ needs.resolver.outputs.env-key-secret }}
+          SA_SECRET: ${{ inputs.firebase-sa-secret }}
+          HEALTH_PATH: ${{ inputs.health-path }}
+          FIREBASE_API_KEY: ${{ secrets[format('FIREBASE_API_KEY_{0}', needs.resolver.outputs.amb)] || secrets.FIREBASE_API_KEY }}
+        run: |
+          SECRETS="/secrets/firebase-service-account.json=$SA_SECRET:latest"
+          if [ -n "$ENV_KEY_SECRET" ]; then SECRETS="$SECRETS,EnvGate__Key=$ENV_KEY_SECRET:latest"; fi
+
+          gcloud run deploy "$SERVICE" \
+            --image "$IMAGE" \
+            --region "$REGION" \
+            --platform managed \
+            --allow-unauthenticated \
+            --port 8080 \
+            --startup-probe "httpGet.path=$HEALTH_PATH,httpGet.port=8080,periodSeconds=5,timeoutSeconds=4,failureThreshold=12" \
+            --set-env-vars "ASPNETCORE_ENVIRONMENT=$ASPNET_ENV,Firebase__ProjectId=$GCP_PROJECT,Firebase__ApiKey=$FIREBASE_API_KEY,Firebase__ServiceAccountKeyPath=/secrets/firebase-service-account.json" \
+            --set-secrets "$SECRETS" \
+            --project "$GCP_PROJECT" \
+            --quiet
+
+          URL=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$GCP_PROJECT" --format="value(status.url)")
+          echo "Publicado em: $URL"
+          echo "### $SERVICE publicado: $URL" >> "$GITHUB_STEP_SUMMARY"
+
+  # Regras e índices vão para o projeto do ambiente. Quando os ambientes ainda
+  # dividem um projeto só (GCP_PROJECT), publica só junto com PROD.
+  deploy-firestore:
+    name: Regras e índices do Firestore (${{ needs.resolver.outputs.amb }})
+    needs: resolver
+    if: >-
+      inputs.deploy-firestore && needs.resolver.outputs.project != '' &&
+      (needs.resolver.outputs.own-project == 'true' || needs.resolver.outputs.amb == 'PROD')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - uses: google-github-actions/auth@v3
+        with:
+          credentials_json: ${{ secrets[format('GCP_SA_KEY_{0}', needs.resolver.outputs.amb)] || secrets.GCP_SA_KEY }}
+
+      - name: Publicar regras e índices
+        env:
+          GCP_PROJECT: ${{ needs.resolver.outputs.project }}
+        run: |
+          npx --yes firebase-tools deploy \
+            --only firestore:rules,firestore:indexes \
+            --config firebase.json \
+            --project "$GCP_PROJECT" \
+            --non-interactive

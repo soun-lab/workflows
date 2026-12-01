@@ -1,0 +1,118 @@
+name: api-ci
+
+# API .NET: build, contrato OpenAPI versionado, testes e (opcional) testes contra
+# o emulador do Firestore (regras e repositórios).
+#
+# Quem chama:
+#   - no CI:     on: pull_request (develop, release, main) e push em feature/**
+#   - no deploy: como job "testes", antes do api-deploy (needs: testes)
+
+on:
+  workflow_call:
+    inputs:
+      solution:
+        description: Arquivo da solução (.sln ou .slnx).
+        type: string
+        required: true
+      dotnet-version:
+        type: string
+        default: "10.0.x"
+      openapi-file:
+        description: Contrato gerado no build e versionado (ex. openapi/Api.json). Vazio pula a checagem.
+        type: string
+        default: ""
+      emulator-dir:
+        description: Pasta com o package.json dos testes no emulador do Firestore. Vazio pula o job.
+        type: string
+        default: ""
+      emulator-scripts:
+        description: Scripts npm rodados no emulador, separados por espaço.
+        type: string
+        default: "test:emulator"
+      node-version:
+        type: string
+        default: "24"
+      java-version:
+        description: Java do emulador do Firestore.
+        type: string
+        default: "21"
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build e testes
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ inputs.dotnet-version }}
+
+      - name: Build
+        env:
+          SOLUTION: ${{ inputs.solution }}
+        run: dotnet build "$SOLUTION" -c Release
+
+      # O build regenera o contrato. Se ele mudou, um DTO mudou sem atualizar o arquivo versionado.
+      - name: Contrato OpenAPI atualizado
+        if: inputs.openapi-file != ''
+        env:
+          OPENAPI_FILE: ${{ inputs.openapi-file }}
+        run: |
+          if ! git diff --exit-code -- "$OPENAPI_FILE"; then
+            echo "::error file=$OPENAPI_FILE::O contrato da API mudou. Rode 'dotnet build' e commite $OPENAPI_FILE. Mudança que quebra formato vai para /v2."
+            exit 1
+          fi
+
+      - name: Testes
+        env:
+          SOLUTION: ${{ inputs.solution }}
+        run: dotnet test "$SOLUTION" -c Release --no-build --logger "trx;LogFileName=test-results.trx"
+
+  firestore-emulator:
+    name: Testes no emulador do Firestore
+    if: inputs.emulator-dir != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ${{ inputs.emulator-dir }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ inputs.dotnet-version }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+          cache-dependency-path: ${{ inputs.emulator-dir }}/package-lock.json
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java-version }}
+
+      - name: Instalar
+        run: npm ci
+
+      - name: Build
+        env:
+          SOLUTION: ${{ github.workspace }}/${{ inputs.solution }}
+        run: dotnet build "$SOLUTION" -c Release
+
+      - name: Testes
+        env:
+          SCRIPTS: ${{ inputs.emulator-scripts }}
+        run: |
+          for script in $SCRIPTS; do
+            echo "::group::npm run $script"
+            npm run "$script"
+            echo "::endgroup::"
+          done

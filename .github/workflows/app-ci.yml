@@ -1,0 +1,76 @@
+name: app-ci
+
+# App: lint, typecheck, testes, expo-doctor e export web.
+# Jobs próprios do produto (scripts, ferramentas) ficam como jobs ao lado no
+# arquivo de quem chama.
+#
+# Quem chama: on: pull_request: branches: [develop, 'release_V*', main]
+# Só pull_request: o PR automático abre logo depois do push, e os pushes seguintes
+# disparam "synchronize". Com push também, o CI rodaria duas vezes.
+
+on:
+  workflow_call:
+    inputs:
+      app-dir:
+        description: Pasta do app. Use "." se for a raiz.
+        type: string
+        required: true
+      node-version:
+        type: string
+        default: "24"
+      run-tests:
+        description: Roda npm test -- --ci.
+        type: boolean
+        default: true
+      expo-doctor:
+        description: Roda npx expo-doctor (barato aqui, caro se só falhar no EAS).
+        type: boolean
+        default: true
+      web-export:
+        description: Roda npx expo export --platform web como teste do bundle.
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    name: Lint, typecheck e testes
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: app-ci-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    defaults:
+      run:
+        working-directory: ${{ inputs.app-dir }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+          cache-dependency-path: ${{ inputs.app-dir }}/package-lock.json
+
+      - name: Instalar
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Testes
+        if: inputs.run-tests
+        run: npm test -- --ci
+
+      - name: Expo Doctor
+        if: inputs.expo-doctor
+        run: npx expo-doctor
+
+      - name: Export web (teste do bundle)
+        if: inputs.web-export
+        run: npx expo export --platform web --output-dir dist
