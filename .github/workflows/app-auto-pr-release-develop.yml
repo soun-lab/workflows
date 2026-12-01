@@ -46,6 +46,8 @@ jobs:
           fi
 
           # Features incluídas: os merges de PR que estão na release e não no develop.
+          # As crases no sed são texto (formatam o nome da branch no PR), não expansão.
+          # shellcheck disable=SC2016
           INCLUDED=$(git log origin/develop..HEAD --merges --pretty='- %s' | sed -n 's/^- Merge pull request \(#[0-9]*\) from [^/]*\/\(.*\)$/- \1 `\2`/p')
           [ -z "$INCLUDED" ] && INCLUDED=$(git log origin/develop..HEAD --no-merges --pretty='- %s' | head -30)
 
