@@ -1,0 +1,89 @@
+name: base-ci
+
+# Genérico (ferramentas, scripts, jogos): instala, faz lint e roda testes com os
+# comandos que o repositório passar. Comando vazio pula o passo.
+# Sempre roda shellcheck nos .sh e o actionlint nas workflows do repositório.
+#
+# Quem chama: on: pull_request e push: branches: [main]
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        type: string
+        default: "."
+      node-version:
+        description: Versão do Node. Vazio não instala o Node.
+        type: string
+        default: ""
+      install:
+        description: Comando de instalação (ex. npm ci).
+        type: string
+        default: ""
+      lint:
+        description: Comando de lint (ex. npm run lint).
+        type: string
+        default: ""
+      test:
+        description: Comando de testes (ex. npm test).
+        type: string
+        default: ""
+      shellcheck:
+        description: Roda shellcheck em todos os .sh do repositório.
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  base:
+    name: Lint e testes
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        if: inputs.node-version != ''
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Instalar
+        if: inputs.install != ''
+        env:
+          CMD: ${{ inputs.install }}
+        run: bash -c "$CMD"
+
+      - name: Lint
+        if: inputs.lint != ''
+        env:
+          CMD: ${{ inputs.lint }}
+        run: bash -c "$CMD"
+
+      - name: Testes
+        if: inputs.test != ''
+        env:
+          CMD: ${{ inputs.test }}
+        run: bash -c "$CMD"
+
+      - name: Scripts (shellcheck)
+        if: inputs.shellcheck
+        working-directory: ${{ github.workspace }}
+        run: |
+          mapfile -t arquivos < <(git ls-files '*.sh')
+          if [ "${#arquivos[@]}" -eq 0 ]; then
+            echo "Nenhum .sh no repositório."
+          else
+            shellcheck "${arquivos[@]}"
+          fi
+
+      - name: Workflows (actionlint)
+        working-directory: ${{ github.workspace }}
+        run: |
+          if [ -d .github/workflows ]; then
+            docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.7 -color
+          fi

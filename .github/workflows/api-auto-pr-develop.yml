@@ -1,0 +1,42 @@
+name: api-auto-pr-develop
+
+# API: todo push em feature/** abre (uma vez) o PR para o develop.
+#
+# Quem chama: on: push: branches: ['feature/**']
+
+on:
+  workflow_call:
+    secrets:
+      GH_PAT:
+        description: PAT classic (repo + workflow). PR aberto pelo GITHUB_TOKEN não dispara o CI.
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  criar-pr:
+    name: PR feature → develop
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Abrir o PR para o develop (se ainda não existir)
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Secret GH_PAT não está configurado em $GITHUB_REPOSITORY."
+            exit 1
+          fi
+          EXISTING=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --base develop --state open --json number --jq 'length')
+          if [ "$EXISTING" -gt 0 ]; then
+            echo "PR de $BRANCH → develop já existe."
+            exit 0
+          fi
+          gh pr create \
+            --repo "$GITHUB_REPOSITORY" \
+            --base develop \
+            --head "$BRANCH" \
+            --title "$BRANCH" \
+            --body "PR aberto automaticamente pela esteira depois do push em \`$BRANCH\`."

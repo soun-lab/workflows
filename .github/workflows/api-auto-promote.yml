@@ -1,0 +1,53 @@
+name: api-auto-promote
+
+# API: depois de um deploy com sucesso, abre o PR para o próximo ambiente
+# (develop → release, release → main). O merge é manual.
+#
+# Quem chama (o gatilho workflow_run precisa ficar no repositório):
+#   on:
+#     workflow_run:
+#       workflows: ["deploy"]      # nome da workflow de deploy do repositório
+#       types: [completed]
+#       branches: [develop, release]
+
+on:
+  workflow_call:
+    secrets:
+      GH_PAT:
+        description: PAT classic (repo + workflow). PR aberto pelo GITHUB_TOKEN não dispara o CI.
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  promote:
+    name: PR para o próximo ambiente
+    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Abrir o PR de promoção
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          SOURCE: ${{ github.event.workflow_run.head_branch }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          case "$SOURCE" in
+            develop) TARGET=release; ENV_LABEL=HOM  ;;
+            release) TARGET=main;    ENV_LABEL=PROD ;;
+            *) echo "Nada a promover a partir de $SOURCE."; exit 0 ;;
+          esac
+
+          EXISTING=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$SOURCE" --base "$TARGET" --state open --json number --jq length)
+          if [ "$EXISTING" -gt 0 ]; then
+            echo "PR de $SOURCE → $TARGET já existe."
+            exit 0
+          fi
+
+          gh pr create \
+            --repo "$GITHUB_REPOSITORY" \
+            --head "$SOURCE" \
+            --base "$TARGET" \
+            --title "Promote $SOURCE → $TARGET ($ENV_LABEL)" \
+            --body "Deploy de \`$SOURCE\` concluído no commit \`${SHA:0:7}\`. O merge publica em **$ENV_LABEL**."

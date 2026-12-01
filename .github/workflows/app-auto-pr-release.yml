@@ -1,0 +1,103 @@
+name: app-auto-pr-release
+
+# App: toda feature entra na release da versão declarada no package.json do app
+# (release_V<versão>). A release é criada a partir do develop se ainda não existir.
+# A release acumula features sem build; quem publica em DEV é o merge do PR
+# release → develop (app-deploy-dev). Para abrir uma release nova, suba a versão
+# no package.json e no app.json.
+#
+# Quem chama: on: push: branches: ['feature/**']
+
+on:
+  workflow_call:
+    inputs:
+      app-dir:
+        description: Pasta do app (onde fica o package.json com a versão). Use "." se for a raiz.
+        type: string
+        required: true
+    secrets:
+      GH_PAT:
+        description: PAT classic com escopos repo e workflow. Branch e PR criados com ele disparam as workflows seguintes.
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  create-pr:
+    name: PR feature → release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Validar GH_PAT
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Secret GH_PAT não está configurado em $GITHUB_REPOSITORY."
+            exit 1
+          fi
+          # gh pr create usa GraphQL: um token inválido só estoura lá ("Bad credentials").
+          if ! LOGIN=$(gh api user --jq .login 2>&1); then
+            echo "::error::GH_PAT inválido ou expirado. Gere um PAT classic (repo + workflow) e cadastre de novo com cadastrar-secrets.sh."
+            echo "Resposta da API: $LOGIN"
+            exit 1
+          fi
+          if ! gh api graphql -f query='{viewer{login}}' > /dev/null 2>&1; then
+            echo "::error::GH_PAT responde no REST mas falha no GraphQL: provavelmente é fine-grained ou não tem o escopo repo. Use um PAT classic (repo + workflow)."
+            exit 1
+          fi
+          echo "Autenticado como: $LOGIN"
+
+      - name: Descobrir a release
+        id: release
+        env:
+          APP_DIR: ${{ inputs.app-dir }}
+        run: |
+          VERSION=$(node -p "require('./$APP_DIR/package.json').version")
+          echo "branch=release_V$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Release desta feature: release_V$VERSION"
+
+      # Criada pela API com o GH_PAT: o push resultante dispara as workflows da
+      # release (com o GITHUB_TOKEN não dispararia).
+      - name: Garantir a branch da release
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          RELEASE_BRANCH: ${{ steps.release.outputs.branch }}
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/branches/$RELEASE_BRANCH" > /dev/null 2>&1; then
+            echo "$RELEASE_BRANCH já existe."
+            exit 0
+          fi
+          DEVELOP_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/develop" --jq .object.sha)
+          if gh api "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/heads/$RELEASE_BRANCH" -f sha="$DEVELOP_SHA" > /dev/null 2>&1; then
+            echo "$RELEASE_BRANCH criada a partir do develop ($DEVELOP_SHA)."
+          elif gh api "repos/$GITHUB_REPOSITORY/branches/$RELEASE_BRANCH" > /dev/null 2>&1; then
+            echo "$RELEASE_BRANCH foi criada em paralelo por outra feature; seguindo."
+          else
+            echo "::error::Não consegui criar $RELEASE_BRANCH a partir do develop."
+            exit 1
+          fi
+
+      - name: Abrir o PR para a release
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          RELEASE_BRANCH: ${{ steps.release.outputs.branch }}
+        run: |
+          BRANCH="${GITHUB_REF#refs/heads/}"
+          EXISTING=$(gh api \
+            "repos/$GITHUB_REPOSITORY/pulls?state=open&base=$RELEASE_BRANCH&head=$GITHUB_REPOSITORY_OWNER:$BRANCH" \
+            --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            echo "PR #$EXISTING já existe para $BRANCH → $RELEASE_BRANCH"
+          else
+            gh pr create \
+              --repo "$GITHUB_REPOSITORY" \
+              --base "$RELEASE_BRANCH" \
+              --head "$BRANCH" \
+              --title "[AUTO] $BRANCH → $RELEASE_BRANCH" \
+              --body "PR automático aberto pela esteira depois do push em \`$BRANCH\`. O merge só junta a feature na release, **sem build**. A publicação em DEV acontece no merge do PR \`$RELEASE_BRANCH → develop\`."
+          fi

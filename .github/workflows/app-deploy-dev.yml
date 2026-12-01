@@ -1,0 +1,210 @@
+name: app-deploy-dev
+
+# App: publica em DEV só quando um PR release_V* → develop é mesclado (a
+# "aprovação" da release). Gera o APK pelo EAS, distribui pelo Firebase App
+# Distribution e abre (sem mesclar) o PR release → main.
+#
+# Quem chama:
+#   on:
+#     pull_request:
+#       types: [closed]
+#       branches: [develop]
+#   concurrency:            # enfileira; NÃO cancelar, a build no EAS seguiria gastando cota
+#     group: deploy-dev
+#     cancel-in-progress: false
+
+on:
+  workflow_call:
+    inputs:
+      app-dir:
+        description: Pasta do app. Use "." se for a raiz.
+        type: string
+        required: true
+      node-version:
+        type: string
+        default: "24"
+      eas-profile:
+        description: Perfil do eas.json usado na build.
+        type: string
+        default: preview
+      eas-environment:
+        description: Ambiente de variáveis do EAS que recebe a env key (se API_ENV_KEY_DEV vier).
+        type: string
+        default: preview
+      env-key-name:
+        description: Nome da variável do app com a chave X-Env-Key da API.
+        type: string
+        default: EXPO_PUBLIC_ENV_KEY
+    secrets:
+      EXPO_TOKEN:
+        required: true
+      GH_PAT:
+        description: PAT classic (repo + workflow), para abrir o PR release → main.
+        required: true
+      FIREBASE_TOKEN:
+        description: Token de firebase login:ci.
+        required: true
+      FIREBASE_APP_ID_DEV:
+        description: App ID Android do projeto Firebase DEV (1:123:android:abc).
+        required: true
+      API_ENV_KEY_DEV:
+        description: Opcional. Se vier, é copiada para a variável env-key-name do ambiente EAS antes da build.
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-distribute:
+    name: APK pelo EAS + App Distribution
+    if: github.event.pull_request.merged == true && startsWith(github.event.pull_request.head.ref, 'release_V')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      # O ref de um PR fechado (refs/pull/N/merge) some depois do merge; o commit
+      # de merge no develop é o que foi aprovado.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+          cache-dependency-path: ${{ inputs.app-dir }}/package-lock.json
+
+      - name: Instalar EAS CLI
+        run: npm install -g eas-cli
+
+      - name: Instalar dependências
+        working-directory: ${{ inputs.app-dir }}
+        run: npm ci
+
+      # Falha em segundos com erro claro em vez de queimar uma build da cota do EAS.
+      - name: Conferir EAS
+        working-directory: ${{ inputs.app-dir }}
+        env:
+          EXPO_TOKEN_RAW: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          if [ -z "$EXPO_TOKEN_RAW" ]; then
+            echo "::error::Secret EXPO_TOKEN não está configurado em $GITHUB_REPOSITORY."
+            exit 1
+          fi
+          # Caractere fora do ASCII imprimível vira header HTTP ilegal. Tokens do Expo
+          # são alfanuméricos, então limpar é seguro. Nunca imprime o token.
+          EXPO_TOKEN=$(printf '%s' "$EXPO_TOKEN_RAW" | tr -cd '\41-\176')
+          echo "::add-mask::$EXPO_TOKEN"
+          if [ "$EXPO_TOKEN" != "$EXPO_TOKEN_RAW" ]; then
+            echo "::warning::EXPO_TOKEN tinha caracteres ilegais e foi limpo. Cadastre de novo com cadastrar-secrets.sh."
+          fi
+          echo "EXPO_TOKEN=$EXPO_TOKEN" >> "$GITHUB_ENV"
+          export EXPO_TOKEN
+
+          if ! WHO=$(eas whoami 2>&1); then
+            echo "::error::EXPO_TOKEN inválido ou expirado. Gere outro em https://expo.dev/settings/access-tokens"
+            echo "Resposta: $WHO"
+            exit 1
+          fi
+          echo "Autenticado no Expo como: $WHO"
+
+          PROJECT_ID=$(node -p "require('./app.json').expo?.extra?.eas?.projectId || ''")
+          if [ -z "$PROJECT_ID" ]; then
+            echo "::error::app.json não tem expo.extra.eas.projectId. Rode 'eas init' e commite o app.json."
+            exit 1
+          fi
+          echo "EAS projectId: $PROJECT_ID"
+
+      # A build roda na nuvem do EAS, que não vê o env do runner. Se o repositório
+      # guarda a env key no GitHub, ela é copiada para o ambiente do EAS antes.
+      - name: Copiar a env key para o EAS
+        working-directory: ${{ inputs.app-dir }}
+        env:
+          API_ENV_KEY_DEV: ${{ secrets.API_ENV_KEY_DEV }}
+          ENV_KEY_NAME: ${{ inputs.env-key-name }}
+          EAS_ENVIRONMENT: ${{ inputs.eas-environment }}
+        run: |
+          if [ -z "$API_ENV_KEY_DEV" ]; then
+            echo "API_ENV_KEY_DEV não veio; mantendo a variável $ENV_KEY_NAME que já está no ambiente $EAS_ENVIRONMENT do EAS."
+            exit 0
+          fi
+          eas env:set \
+            --name "$ENV_KEY_NAME" \
+            --value "$API_ENV_KEY_DEV" \
+            --environment "$EAS_ENVIRONMENT" \
+            --visibility sensitive \
+            --non-interactive
+
+      # Sem isso a build terminaria e o APK não teria para onde ir.
+      - name: Conferir Firebase
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+          FIREBASE_APP_ID_DEV: ${{ secrets.FIREBASE_APP_ID_DEV }}
+        run: |
+          if [ -z "$FIREBASE_TOKEN" ]; then
+            echo "::error::Secret FIREBASE_TOKEN não está configurado em $GITHUB_REPOSITORY (gerar com firebase login:ci)."
+            exit 1
+          fi
+          if [ -z "$FIREBASE_APP_ID_DEV" ]; then
+            echo "::error::Secret FIREBASE_APP_ID_DEV não está configurado em $GITHUB_REPOSITORY (App ID Android do projeto DEV)."
+            exit 1
+          fi
+
+      # EXPO_TOKEN vem do GITHUB_ENV (já limpo). Não redeclarar aqui.
+      - name: Build do APK pelo EAS
+        working-directory: ${{ inputs.app-dir }}
+        env:
+          EXPO_DEBUG: "1"
+          EAS_PROFILE: ${{ inputs.eas-profile }}
+        run: |
+          eas build \
+            --platform android \
+            --profile "$EAS_PROFILE" \
+            --non-interactive \
+            --wait \
+            --json > build.json
+
+          URL=$(jq -r '.[0].artifacts.buildUrl // empty' build.json)
+          if [ -z "$URL" ]; then
+            echo "::error::Não achei a buildUrl no resultado do EAS."
+            cat build.json
+            exit 1
+          fi
+          echo "Baixando o APK de: $URL"
+          curl -fL -o "$GITHUB_WORKSPACE/app-dev.apk" "$URL"
+
+      - name: Distribuir pelo Firebase App Distribution
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+          FIREBASE_APP_ID_DEV: ${{ secrets.FIREBASE_APP_ID_DEV }}
+          RELEASE_BRANCH: ${{ github.event.pull_request.head.ref }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        run: |
+          npx firebase-tools appdistribution:distribute app-dev.apk \
+            --app "$FIREBASE_APP_ID_DEV" \
+            --release-notes "$RELEASE_BRANCH — $MERGE_SHA" \
+            --non-interactive
+
+  promote:
+    name: PR release → main
+    needs: build-and-distribute
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Abrir o PR para o main
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          RELEASE_BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          EXISTING=$(gh api \
+            "repos/$GITHUB_REPOSITORY/pulls?state=open&base=main&head=$GITHUB_REPOSITORY_OWNER:$RELEASE_BRANCH" \
+            --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            echo "PR #$EXISTING já existe para $RELEASE_BRANCH → main"
+          else
+            gh pr create \
+              --repo "$GITHUB_REPOSITORY" \
+              --base main \
+              --head "$RELEASE_BRANCH" \
+              --title "[RELEASE] $RELEASE_BRANCH → main" \
+              --body "PR automático aberto depois do deploy de \`$RELEASE_BRANCH\` em DEV. O merge no main é manual."
+          fi
