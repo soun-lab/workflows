@@ -1,0 +1,35 @@
+name: validar
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validar-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validar:
+    name: validar
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Workflows (actionlint + shellcheck nos run)
+        run: docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.7 -color
+
+      # Repositório público: nada de nome de produto, conta, projeto ou chave nos arquivos.
+      # Tudo vem de inputs, vars ou secrets de quem chama.
+      - name: Nada de nome, projeto ou chave escritos
+        run: |
+          padrao='Lusca03|lthomaz|AIza[0-9A-Za-z_-]{20,}|palavra-em-jogo|PalavraEmJogo|adestra|ibbj|churchapp|-----BEGIN|"type": *"service_account"'
+          if grep -rniE "$padrao" --exclude-dir=.git --exclude=validar.yml .; then
+            echo "::error::Achei nome de produto, conta, projeto ou chave escrito. Troque por input, vars ou secrets."
+            exit 1
+          fi
+          echo "Nada encontrado."
