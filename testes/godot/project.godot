@@ -1,0 +1,12 @@
+; Projeto mínimo para o autoteste do godot-ci.
+
+config_version=5
+
+[application]
+
+config/name="godot-ci autoteste"
+run/main_scene="res://main.tscn"
+
+[debug]
+
+gdscript/warnings/untyped_declaration=2

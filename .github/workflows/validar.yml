@@ -38,3 +38,11 @@ jobs:
   base-ci:
     name: autoteste base-ci
     uses: ./.github/workflows/base-ci.yml
+
+  # Autoteste: importa e faz lint de um projeto Godot mínimo (sem testes e sem export).
+  godot-ci:
+    name: autoteste godot-ci
+    uses: ./.github/workflows/godot-ci.yml
+    with:
+      project-path: testes/godot
+      test-dir: ""
