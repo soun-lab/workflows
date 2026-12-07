@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.1.0
+
+- Novo `godot-ci` (FT-145) para jogos em Godot 4:
+  - lint com o gdlint e import do projeto, que falha em erro de script;
+  - testes do gdUnit4;
+  - export opcional como artefato, com retenção curta.
+- O Godot e os templates vêm do release oficial, com o SHA512 conferido e cache. Do `.tpz`, só os templates pedidos são extraídos.
+- Tudo roda em runner Linux, inclusive o export para Windows.
+- O `validar` ganhou o autoteste `godot-ci`, com um projeto mínimo em `testes/godot`.
+
 ## v1.0.0
 
 Primeira versão (FT-134), a partir das esteiras que cada repositório copiava à mão.

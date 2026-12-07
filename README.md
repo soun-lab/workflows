@@ -47,6 +47,17 @@ Sem projeto para o ambiente, o deploy é pulado. Regras e índices do Firestore 
 | --- | --- | --- |
 | `base-ci.yml` | `pull_request` e `push` no `main` | `working-directory`, `node-version`, `install`, `lint`, `test` (vazio pula), `shellcheck` (true). Sempre roda o actionlint. |
 
+### Jogos em Godot
+
+| Workflow | Gatilho em quem chama | Inputs |
+| --- | --- | --- |
+| `godot-ci.yml` | `pull_request` e `push` | `project-path` (game), `godot-version` (4.7.2), `gdlint` (true), `gdtoolkit-version` (4.*), `test-dir` (res://tests; vazio pula), `export-preset` (vazio não exporta), `export-file`, `export-templates`, `artifact-name` (build), `artifact-retention-days` (3) |
+
+- Roda só em runner Linux, inclusive o export para Windows: é o que menos consome da cota gratuita.
+- O Godot e os templates são baixados do release oficial, com o SHA512 conferido, e ficam em cache.
+- Do arquivo `.tpz` de templates (~1,3 GB), só os templates pedidos são extraídos.
+- Os testes usam o gdUnit4, que precisa estar em `addons/gdUnit4` do projeto. O código 101 (passou com avisos) não falha o job.
+
 ## Exemplos
 
 App (`.github/workflows/ci.yml`):
@@ -101,6 +112,24 @@ jobs:
     uses: soun-lab/workflows/.github/workflows/api-auto-promote.yml@v1
     secrets:
       GH_PAT: ${{ secrets.GH_PAT }}
+```
+
+Jogo em Godot (`.github/workflows/ci.yml`), com o build Windows só no push:
+
+```yaml
+name: ci
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+jobs:
+  godot:
+    uses: soun-lab/workflows/.github/workflows/godot-ci.yml@v1
+    with:
+      project-path: game
+      export-preset: ${{ github.event_name == 'push' && 'Windows Desktop' || '' }}
+      export-file: export/windows/MeuJogo.exe
 ```
 
 ## Nome do check para o ruleset

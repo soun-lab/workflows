@@ -1,0 +1,200 @@
+name: godot-ci
+
+# Jogos em Godot 4 (GDScript): lint com o gdlint, import do projeto, testes do gdUnit4 e,
+# se pedido, export de um build como artefato. Tudo em runner Linux, o mais barato da cota
+# do GitHub; o export para Windows também sai daqui.
+#
+# Quem chama: on: pull_request e push. Para exportar só no push:
+#   export-preset: ${{ github.event_name == 'push' && 'Windows Desktop' || '' }}
+
+on:
+  workflow_call:
+    inputs:
+      project-path:
+        description: Pasta do project.godot, relativa à raiz do repositório.
+        type: string
+        default: game
+      godot-version:
+        description: Versão estável do Godot (sem o sufixo -stable).
+        type: string
+        default: "4.7.2"
+      gdlint:
+        description: Roda o gdlint (gdtoolkit) no projeto. Usa o gdlintrc do repositório, se houver.
+        type: boolean
+        default: true
+      gdtoolkit-version:
+        description: Versão do gdtoolkit para o pip.
+        type: string
+        default: "4.*"
+      test-dir:
+        description: Pasta de testes do gdUnit4 (res://...). Vazio pula os testes.
+        type: string
+        default: res://tests
+      export-preset:
+        description: Nome do preset do export_presets.cfg. Vazio não exporta.
+        type: string
+        default: ""
+      export-file:
+        description: Arquivo de saída do export, relativo ao project-path (ex. export/windows/Jogo.exe).
+        type: string
+        default: ""
+      export-templates:
+        description: Templates a extrair do .tpz, separados por espaço.
+        type: string
+        default: windows_release_x86_64.exe linux_release.x86_64
+      artifact-name:
+        description: Nome do artefato do build.
+        type: string
+        default: build
+      artifact-retention-days:
+        description: Dias que o build fica guardado (a cota gratuita de armazenamento é pequena).
+        type: number
+        default: 3
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint (gdlint)
+    if: inputs.gdlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: gdlint
+        env:
+          GDTOOLKIT: ${{ inputs.gdtoolkit-version }}
+          PROJECT: ${{ inputs.project-path }}
+        run: |
+          pip install --quiet "gdtoolkit==$GDTOOLKIT"
+          gdlint "$PROJECT"
+
+  godot:
+    name: Import, testes e export
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GODOT_VERSION: ${{ inputs.godot-version }}
+      RELEASE_URL: https://github.com/godotengine/godot/releases/download/${{ inputs.godot-version }}-stable
+    defaults:
+      run:
+        working-directory: ${{ inputs.project-path }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache do Godot
+        id: cache-godot
+        uses: actions/cache@v6
+        with:
+          path: ~/godot
+          key: godot-${{ inputs.godot-version }}-linux-x86_64
+
+      - name: Baixar o Godot (com checksum)
+        if: steps.cache-godot.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          zip="Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          curl -fsSLO "$RELEASE_URL/$zip"
+          curl -fsSLO "$RELEASE_URL/SHA512-SUMS.txt"
+          grep " $zip\$" SHA512-SUMS.txt | sha512sum -c -
+          mkdir -p ~/godot
+          unzip -q "$zip" -d ~/godot
+          mv ~/godot/"Godot_v${GODOT_VERSION}-stable_linux.x86_64" ~/godot/godot
+          rm -f "$zip" SHA512-SUMS.txt
+
+      - name: Godot no PATH
+        run: |
+          echo "$HOME/godot" >> "$GITHUB_PATH"
+          "$HOME/godot/godot" --version
+
+      - name: Importar o projeto
+        run: |
+          godot --headless --path . --import 2>&1 | tee "$RUNNER_TEMP/import.log"
+          if grep -E "SCRIPT ERROR|Parse Error|Failed to load script" "$RUNNER_TEMP/import.log"; then
+            echo "::error::O import do projeto encontrou erros de script."
+            exit 1
+          fi
+
+      - name: Testes (gdUnit4)
+        if: inputs.test-dir != ''
+        env:
+          TEST_DIR: ${{ inputs.test-dir }}
+        run: |
+          set +e
+          godot --headless --path . -s -d --remote-debug tcp://127.0.0.1:0 \
+            res://addons/gdUnit4/bin/GdUnitCmdTool.gd -a "$TEST_DIR" --ignoreHeadlessMode -c -rd res://reports
+          code=$?
+          set -e
+          # 0 = passou; 101 = passou com avisos (ex.: objetos órfãos).
+          if [ "$code" -eq 101 ]; then
+            echo "::warning::Os testes passaram com avisos do gdUnit4."
+          elif [ "$code" -ne 0 ]; then
+            echo "::error::Testes do gdUnit4 falharam (código $code)."
+            exit "$code"
+          fi
+
+      - name: Relatório dos testes
+        if: failure() && inputs.test-dir != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: relatorio-testes
+          path: ${{ inputs.project-path }}/reports
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Cache dos templates de export
+        if: inputs.export-preset != ''
+        id: cache-templates
+        uses: actions/cache@v6
+        with:
+          path: ~/.local/share/godot/export_templates/${{ inputs.godot-version }}.stable
+          key: godot-templates-${{ inputs.godot-version }}-${{ inputs.export-templates }}
+
+      - name: Baixar os templates de export (com checksum)
+        if: inputs.export-preset != '' && steps.cache-templates.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        env:
+          TEMPLATES: ${{ inputs.export-templates }}
+        run: |
+          tpz="Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          curl -fsSLO "$RELEASE_URL/$tpz"
+          curl -fsSLO "$RELEASE_URL/SHA512-SUMS.txt"
+          grep " $tpz\$" SHA512-SUMS.txt | sha512sum -c -
+          dest="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "$dest"
+          files=(templates/version.txt templates/icudt_godot.dat)
+          for t in $TEMPLATES; do files+=("templates/$t"); done
+          unzip -q -j "$tpz" "${files[@]}" -d "$dest"
+          rm -f "$tpz" SHA512-SUMS.txt
+          ls -la "$dest"
+
+      - name: Exportar
+        id: export
+        if: inputs.export-preset != ''
+        env:
+          PRESET: ${{ inputs.export-preset }}
+          FILE: ${{ inputs.export-file }}
+        run: |
+          if [ -z "$FILE" ]; then
+            echo "::error::export-file é obrigatório quando export-preset é informado."
+            exit 1
+          fi
+          mkdir -p "$(dirname "$FILE")"
+          godot --headless --path . --export-release "$PRESET" "$FILE"
+          test -s "$FILE"
+          echo "dir=$(dirname "$FILE")" >> "$GITHUB_OUTPUT"
+
+      - name: Guardar o build
+        if: inputs.export-preset != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ inputs.project-path }}/${{ steps.export.outputs.dir }}
+          retention-days: ${{ inputs.artifact-retention-days }}
+          if-no-files-found: error
