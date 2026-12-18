@@ -19,6 +19,14 @@ Esteiras de CI/CD reutilizáveis da org `soun-lab`. Cada repositório tem só ar
 
 Fluxo: `feature/FT-n` → `release_V<versão do package.json>` → `develop` (APK DEV) → `main`.
 
+Configuração opcional do `app-deploy-dev` no repositório que chama:
+
+| Nome | Tipo | Para quê |
+| --- | --- | --- |
+| `FIREBASE_TESTER_GROUPS_DEV` | variável | Alias dos grupos do App Distribution que recebem o APK, separados por vírgula (`qa,amigos`) |
+
+Sem a variável, o APK sobe e a esteira avisa que nenhum testador foi notificado. O grupo precisa existir no projeto Firebase de DEV. Com um alias errado, o APK sobe, mas o job falha e o PR para o `main` não abre.
+
 ### API .NET
 
 | Workflow | Gatilho em quem chama | Inputs | Secrets |

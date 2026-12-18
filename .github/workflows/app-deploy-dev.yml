@@ -12,6 +12,10 @@ name: app-deploy-dev
 #   concurrency:            # enfileira; NÃO cancelar, a build no EAS seguiria gastando cota
 #     group: deploy-dev
 #     cancel-in-progress: false
+#
+# Variável do repositório que chama (opcional):
+#   vars.FIREBASE_TESTER_GROUPS_DEV   alias dos grupos do App Distribution que recebem o APK,
+#                                     separados por vírgula. Sem ela, o APK sobe sem ir a ninguém.
 
 on:
   workflow_call:
@@ -178,10 +182,18 @@ jobs:
           FIREBASE_APP_ID_DEV: ${{ secrets.FIREBASE_APP_ID_DEV }}
           RELEASE_BRANCH: ${{ github.event.pull_request.head.ref }}
           MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          TESTER_GROUPS: ${{ vars.FIREBASE_TESTER_GROUPS_DEV }}
         run: |
+          GROUP_ARGS=()
+          if [ -n "$TESTER_GROUPS" ]; then
+            GROUP_ARGS=(--groups "$TESTER_GROUPS")
+          else
+            echo "::warning::A variável FIREBASE_TESTER_GROUPS_DEV não está configurada em $GITHUB_REPOSITORY: o APK sobe, mas nenhum testador é avisado."
+          fi
           npx firebase-tools appdistribution:distribute app-dev.apk \
             --app "$FIREBASE_APP_ID_DEV" \
             --release-notes "$RELEASE_BRANCH — $MERGE_SHA" \
+            "${GROUP_ARGS[@]}" \
             --non-interactive
 
   promote:
