@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.2.0
+
+- `app-deploy-dev`: com a variável `FIREBASE_TESTER_GROUPS_DEV` no repositório que chama, o APK vai para esses grupos do App Distribution. Sem ela, nada muda além de um aviso no log.
+
 ## v1.1.0
 
 - Novo `godot-ci` (FT-145) para jogos em Godot 4:
