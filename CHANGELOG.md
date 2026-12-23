@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.2.0
+
+- `api-deploy`: novos inputs opcionais `panel-key-secret-dev`, `panel-key-secret-hom` e `panel-key-secret-prod` (FT-190). Com o nome de um secret, a API recebe a chave como `Panel__Key`. Vazio, o padrão, nada muda.
+
 ## v1.1.0
 
 - Novo `godot-ci` (FT-145) para jogos em Godot 4:
