@@ -11,7 +11,8 @@ name: api-deploy
 # Sem projeto configurado para o ambiente, o deploy é pulado (os testes rodam).
 #
 # No Secret Manager de cada projeto: a service account do Firebase (firebase-sa-secret)
-# e a env key X-Env-Key de DEV e HOM. PROD não tem env key.
+# e a env key X-Env-Key de DEV e HOM. PROD não tem env key. Com panel-key-secret-*, também a
+# chave do painel, que a API recebe como Panel__Key.
 #
 # Quem chama:
 #   on: push: branches: [develop, release, main]
@@ -49,6 +50,16 @@ on:
       env-key-secret-hom:
         type: string
         default: env-key-hom
+      panel-key-secret-dev:
+        description: Nome do secret (Secret Manager) com a chave do painel em DEV. Vazio não passa a Panel__Key.
+        type: string
+        default: ""
+      panel-key-secret-hom:
+        type: string
+        default: ""
+      panel-key-secret-prod:
+        type: string
+        default: ""
       firebase-sa-secret:
         description: Nome do secret (Secret Manager) com o JSON da service account do Firebase.
         type: string
@@ -76,6 +87,7 @@ jobs:
       service: ${{ steps.r.outputs.service }}
       aspnet-env: ${{ steps.r.outputs.aspnet_env }}
       env-key-secret: ${{ steps.r.outputs.env_key_secret }}
+      panel-key-secret: ${{ steps.r.outputs.panel_key_secret }}
     steps:
       - id: r
         env:
@@ -83,15 +95,18 @@ jobs:
           SERVICE_BASE: ${{ inputs.service-name }}
           KEY_DEV: ${{ inputs.env-key-secret-dev }}
           KEY_HOM: ${{ inputs.env-key-secret-hom }}
+          PANEL_DEV: ${{ inputs.panel-key-secret-dev }}
+          PANEL_HOM: ${{ inputs.panel-key-secret-hom }}
+          PANEL_PROD: ${{ inputs.panel-key-secret-prod }}
           P_DEV: ${{ vars.GCP_PROJECT_DEV }}
           P_HOM: ${{ vars.GCP_PROJECT_HOM }}
           P_PROD: ${{ vars.GCP_PROJECT_PROD }}
           P_ANY: ${{ vars.GCP_PROJECT }}
         run: |
           case "$BRANCH" in
-            develop) AMB=DEV;  SERVICE="$SERVICE_BASE";         ASPNET=Development; KEY="$KEY_DEV"; OWN="$P_DEV"  ;;
-            release) AMB=HOM;  SERVICE="$SERVICE_BASE-homolog"; ASPNET=Staging;     KEY="$KEY_HOM"; OWN="$P_HOM"  ;;
-            main)    AMB=PROD; SERVICE="$SERVICE_BASE-prod";    ASPNET=Production;  KEY="";         OWN="$P_PROD" ;;
+            develop) AMB=DEV;  SERVICE="$SERVICE_BASE";         ASPNET=Development; KEY="$KEY_DEV"; PANEL="$PANEL_DEV";  OWN="$P_DEV"  ;;
+            release) AMB=HOM;  SERVICE="$SERVICE_BASE-homolog"; ASPNET=Staging;     KEY="$KEY_HOM"; PANEL="$PANEL_HOM";  OWN="$P_HOM"  ;;
+            main)    AMB=PROD; SERVICE="$SERVICE_BASE-prod";    ASPNET=Production;  KEY="";         PANEL="$PANEL_PROD"; OWN="$P_PROD" ;;
             *) echo "::error::api-deploy só roda em develop, release ou main (veio $BRANCH)."; exit 1 ;;
           esac
           PROJECT="${OWN:-$P_ANY}"
@@ -102,6 +117,7 @@ jobs:
             echo "service=$SERVICE"
             echo "aspnet_env=$ASPNET"
             echo "env_key_secret=$KEY"
+            echo "panel_key_secret=$PANEL"
           } >> "$GITHUB_OUTPUT"
           if [ -z "$PROJECT" ]; then
             echo "::notice::Sem GCP_PROJECT_$AMB nem GCP_PROJECT no repositório: deploy de $AMB pulado."
@@ -141,12 +157,14 @@ jobs:
           SERVICE: ${{ needs.resolver.outputs.service }}
           ASPNET_ENV: ${{ needs.resolver.outputs.aspnet-env }}
           ENV_KEY_SECRET: ${{ needs.resolver.outputs.env-key-secret }}
+          PANEL_KEY_SECRET: ${{ needs.resolver.outputs.panel-key-secret }}
           SA_SECRET: ${{ inputs.firebase-sa-secret }}
           HEALTH_PATH: ${{ inputs.health-path }}
           FIREBASE_API_KEY: ${{ secrets[format('FIREBASE_API_KEY_{0}', needs.resolver.outputs.amb)] || secrets.FIREBASE_API_KEY }}
         run: |
           SECRETS="/secrets/firebase-service-account.json=$SA_SECRET:latest"
           if [ -n "$ENV_KEY_SECRET" ]; then SECRETS="$SECRETS,EnvGate__Key=$ENV_KEY_SECRET:latest"; fi
+          if [ -n "$PANEL_KEY_SECRET" ]; then SECRETS="$SECRETS,Panel__Key=$PANEL_KEY_SECRET:latest"; fi
 
           gcloud run deploy "$SERVICE" \
             --image "$IMAGE" \

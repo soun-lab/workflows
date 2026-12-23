@@ -25,7 +25,7 @@ Fluxo: `feature/FT-n` → `release_V<versão do package.json>` → `develop` (AP
 | --- | --- | --- | --- |
 | `api-auto-pr-develop.yml` | `push` em `feature/**` | — | `GH_PAT` |
 | `api-ci.yml` | `pull_request` (develop, release, main) e `push` em `feature/**`; e como job `testes` do deploy | `solution`, `openapi-file`, `emulator-dir`, `emulator-scripts`, `dotnet-version` (10.0.x), `node-version`, `java-version` | — |
-| `api-deploy.yml` | `push` em `develop`, `release`, `main` (depois do job `testes`) | `service-name`, `image-name`, `artifact-repo`, `region`, `env-key-secret-dev/hom`, `firebase-sa-secret`, `health-path`, `deploy-firestore` | `secrets: inherit` (ver abaixo) |
+| `api-deploy.yml` | `push` em `develop`, `release`, `main` (depois do job `testes`) | `service-name`, `image-name`, `artifact-repo`, `region`, `env-key-secret-dev/hom`, `panel-key-secret-dev/hom/prod`, `firebase-sa-secret`, `health-path`, `deploy-firestore` | `secrets: inherit` (ver abaixo) |
 | `api-auto-promote.yml` | `workflow_run` do deploy, `completed`, em `develop` e `release` | — | `GH_PAT` |
 
 Fluxo: `feature/FT-n` → `develop` (DEV) → `release` (HOM) → `main` (PROD).
