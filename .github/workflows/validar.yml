@@ -23,6 +23,11 @@ jobs:
       - name: Workflows (actionlint + shellcheck nos run)
         run: docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.7 -color
 
+      - name: Testes dos passos do app-deploy-dev
+        run: |
+          shellcheck testes/app-deploy-dev.sh
+          bash testes/app-deploy-dev.sh
+
       # Repositório público: nada de nome de produto, conta, projeto ou chave nos arquivos.
       # Tudo vem de inputs, vars ou secrets de quem chama.
       - name: Nada de nome, projeto ou chave escritos

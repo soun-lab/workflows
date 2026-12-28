@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.3.0
+
+- `app-deploy-dev` (FT-195):
+  - novo input opcional `tester-groups`: os grupos do Firebase App Distribution que recebem o APK por e-mail. Vazio, o padrão, ninguém é avisado, como antes. Os grupos são conferidos antes da build;
+  - o texto da versão no Firebase passa a ser o que mudou (commits `feat` e `fix`), no lugar do nome da branch e do commit. Isso vale para todos, com ou sem grupo.
+- O `validar` testa esses passos com `testes/app-deploy-dev.sh`.
+
 ## v1.2.0
 
 - `api-deploy`: novos inputs opcionais `panel-key-secret-dev`, `panel-key-secret-hom` e `panel-key-secret-prod` (FT-190). Com o nome de um secret, a API recebe a chave como `Panel__Key`. Vazio, o padrão, nada muda.

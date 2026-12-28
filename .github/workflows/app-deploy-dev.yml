@@ -2,7 +2,8 @@ name: app-deploy-dev
 
 # App: publica em DEV só quando um PR release_V* → develop é mesclado (a
 # "aprovação" da release). Gera o APK pelo EAS, distribui pelo Firebase App
-# Distribution e abre (sem mesclar) o PR release → main.
+# Distribution e abre (sem mesclar) o PR release → main. Com tester-groups, o Firebase
+# manda a versão por e-mail para esses grupos, com o que mudou.
 #
 # Quem chama:
 #   on:
@@ -35,6 +36,10 @@ on:
         description: Nome da variável do app com a chave X-Env-Key da API.
         type: string
         default: EXPO_PUBLIC_ENV_KEY
+      tester-groups:
+        description: Opcional. Grupos do App Distribution que recebem o APK por e-mail (identificadores, separados por vírgula).
+        type: string
+        default: ""
     secrets:
       EXPO_TOKEN:
         required: true
@@ -66,6 +71,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0 # o texto do que mudou sai do histórico
 
       - uses: actions/setup-node@v7
         with:
@@ -149,6 +155,34 @@ jobs:
             exit 1
           fi
 
+      # Antes da build: um grupo errado só falharia depois de gastar a cota do EAS.
+      - name: Conferir os grupos de testadores
+        if: inputs.tester-groups != ''
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+          FIREBASE_APP_ID_DEV: ${{ secrets.FIREBASE_APP_ID_DEV }}
+          TESTER_GROUPS: ${{ inputs.tester-groups }}
+        run: |
+          # O número do projeto é a segunda parte do App ID (1:123:android:abc).
+          PROJETO=$(cut -d: -f2 <<< "$FIREBASE_APP_ID_DEV")
+          if ! npx firebase-tools appdistribution:groups:list --project "$PROJETO" --json > "$RUNNER_TEMP/grupos.json"; then
+            echo "::error::Não consegui listar os grupos do App Distribution. Confira o FIREBASE_TOKEN e o acesso ao projeto."
+            jq -r '.error // empty' "$RUNNER_TEMP/grupos.json" || true
+            exit 1
+          fi
+          IFS=',' read -ra GRUPOS <<< "${TESTER_GROUPS// /}"
+          for GRUPO in "${GRUPOS[@]}"; do
+            PESSOAS=$(jq -r --arg g "$GRUPO" \
+              '.result.groups[]? | select(.name | endswith("/groups/" + $g)) | .testerCount // 0' "$RUNNER_TEMP/grupos.json")
+            if [ -z "$PESSOAS" ]; then
+              echo "::error::O grupo '$GRUPO' não existe no App Distribution. Crie em Testadores e grupos, com esse identificador."
+              exit 1
+            fi
+            if [ "$PESSOAS" -eq 0 ]; then
+              echo "::warning::O grupo '$GRUPO' está vazio: ninguém vai receber o APK."
+            fi
+          done
+
       # EXPO_TOKEN vem do GITHUB_ENV (já limpo). Não redeclarar aqui.
       - name: Build do APK pelo EAS
         working-directory: ${{ inputs.app-dir }}
@@ -172,17 +206,34 @@ jobs:
           echo "Baixando o APK de: $URL"
           curl -fL -o "$GITHUB_WORKSPACE/app-dev.apk" "$URL"
 
+      # Só feat e fix, sem o código do card: é o que os testadores leem no e-mail.
+      - name: Escrever o que mudou
+        env:
+          RELEASE_BRANCH: ${{ github.event.pull_request.head.ref }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        run: |
+          {
+            echo "Versão ${RELEASE_BRANCH#release_V}"
+            echo
+            git log --no-merges --reverse --format=%s "$MERGE_SHA^1..$MERGE_SHA" \
+              | sed -nE 's/^(feat|fix)(\([^)]*\))?!?: (.*)$/\3/p' \
+              | sed -E 's/ *\([A-Z]+-[0-9]+\)$//; s/^./\U&/; s/^/- /' \
+              | awk '!visto[$0]++' \
+              | sed -n '1,40p'
+          } > notas.txt
+          cat notas.txt
+
       - name: Distribuir pelo Firebase App Distribution
         env:
           FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
           FIREBASE_APP_ID_DEV: ${{ secrets.FIREBASE_APP_ID_DEV }}
-          RELEASE_BRANCH: ${{ github.event.pull_request.head.ref }}
-          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          TESTER_GROUPS: ${{ inputs.tester-groups }}
         run: |
-          npx firebase-tools appdistribution:distribute app-dev.apk \
-            --app "$FIREBASE_APP_ID_DEV" \
-            --release-notes "$RELEASE_BRANCH — $MERGE_SHA" \
-            --non-interactive
+          ARGS=(--app "$FIREBASE_APP_ID_DEV" --release-notes-file notas.txt --non-interactive)
+          if [ -n "$TESTER_GROUPS" ]; then
+            ARGS+=(--groups "$TESTER_GROUPS")
+          fi
+          npx firebase-tools appdistribution:distribute app-dev.apk "${ARGS[@]}"
 
   promote:
     name: PR release → main
