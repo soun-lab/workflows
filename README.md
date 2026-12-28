@@ -15,7 +15,7 @@ Esteiras de CI/CD reutilizáveis da org `soun-lab`. Cada repositório tem só ar
 | `app-auto-pr-release.yml` | `push` em `feature/**` | `app-dir` | `GH_PAT` |
 | `app-auto-pr-release-develop.yml` | `push` em `release_V*` | — | `GH_PAT` |
 | `app-ci.yml` | `pull_request` para `develop`, `release_V*`, `main` | `app-dir`, `node-version` (24), `run-tests`, `expo-doctor`, `web-export` (todos `true`) | — |
-| `app-deploy-dev.yml` | `pull_request` `closed` no `develop` | `app-dir`, `node-version`, `eas-profile` (preview), `eas-environment` (preview), `env-key-name` (`EXPO_PUBLIC_ENV_KEY`) | `EXPO_TOKEN`, `GH_PAT`, `FIREBASE_TOKEN`, `FIREBASE_APP_ID_DEV`, `API_ENV_KEY_DEV` (opcional) |
+| `app-deploy-dev.yml` | `pull_request` `closed` no `develop` | `app-dir`, `node-version`, `eas-profile` (preview), `eas-environment` (preview), `env-key-name` (`EXPO_PUBLIC_ENV_KEY`), `tester-groups` (vazio) | `EXPO_TOKEN`, `GH_PAT`, `FIREBASE_TOKEN`, `FIREBASE_APP_ID_DEV`, `API_ENV_KEY_DEV` (opcional) |
 
 Fluxo: `feature/FT-n` → `release_V<versão do package.json>` → `develop` (APK DEV) → `main`.
 
@@ -131,6 +131,21 @@ jobs:
       export-preset: ${{ github.event_name == 'push' && 'Windows Desktop' || '' }}
       export-file: export/windows/MeuJogo.exe
 ```
+
+## Mandar o APK para os testadores
+
+No Firebase, em App Distribution > Testadores e grupos, crie um grupo e coloque os e-mails nele. No repositório do app, passe o identificador do grupo:
+
+```yaml
+    uses: soun-lab/workflows/.github/workflows/app-deploy-dev.yml@v1
+    with:
+      app-dir: meu-app
+      tester-groups: equipe
+```
+
+A cada release publicada em DEV, o Firebase manda um e-mail para o grupo com a versão e o que mudou (os commits `feat` e `fix`, sem o código do card). O grupo é conferido antes da build: se não existir, a esteira para sem gastar a cota do EAS; se estiver vazio, ela só avisa. Sem `tester-groups`, o APK sobe para o Firebase e ninguém é avisado.
+
+Os testes desses passos rodam com `bash testes/app-deploy-dev.sh` (precisa de `jq` e `yq`).
 
 ## Nome do check para o ruleset
 
